@@ -978,6 +978,7 @@ def main() -> int:
     base_title = _opt("JOB_TITLE", "title", job_id)
 
     input_gdrive_id = _opt("INPUT_GDRIVE_ID", "input_gdrive_id")
+    input_file_ids = opts.get("input_file_ids") if isinstance(opts.get("input_file_ids"), list) else []
     gdrive_folder_id = _opt("GDRIVE_FOLDER_ID", "gdrive_folder_id")
     gdrive_root_id = (os.environ.get("GDRIVE_ROOT_FOLDER_ID") or "").strip()
     share_readonly = _opt("SHARE_READONLY", "share_readonly", "0").lower() in ("1", "true", "yes")
@@ -1019,7 +1020,25 @@ def main() -> int:
 
         # 1. Load source chapter list (naturally sorted!)
         raw_chapters: List[Dict[str, Any]] = []
-        if input_gdrive_id and gd.configured:
+        if input_file_ids and gd.configured:
+            log(f"Reading {len(input_file_ids)} assigned file(s) from Google Drive...")
+            for entry in input_file_ids:
+                if isinstance(entry, dict):
+                    fid = str(entry.get("id") or "").strip()
+                    nm = str(entry.get("name") or fid)
+                    ch_hint = entry.get("chapter_no")
+                else:
+                    fid = str(entry or "").strip()
+                    nm = ""
+                    ch_hint = None
+                if not fid:
+                    continue
+                if not nm:
+                    nm = str((gd.get_meta(fid) or {}).get("name") or f"{fid}.txt")
+                txt_s = gd.download_bytes(fid).decode("utf-8", errors="replace").strip()
+                if txt_s:
+                    raw_chapters.append({"name": nm, "text": txt_s, "chapter_no": ch_hint})
+        elif input_gdrive_id and gd.configured:
             meta = gd.get_meta(input_gdrive_id)
             if meta.get("mimeType") == "application/vnd.google-apps.folder":
                 log(f"Reading uploaded chapter files from Google Drive folder {input_gdrive_id}...")

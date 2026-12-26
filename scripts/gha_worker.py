@@ -1126,7 +1126,8 @@ def main() -> int:
 
             hi_bytes = hindi_text.encode("utf-8")
             total_chars += len(hindi_text)
-            txt_fname = "hindi.txt" if len(units) == 1 else f"{u_lbl}_hi.txt"
+            use_label_name = bool(input_file_ids) or len(units) > 1
+            txt_fname = f"{u_lbl}_hi.txt" if use_label_name else "hindi.txt"
             u_out: Dict[str, Any] = {
                 "index": u_idx,
                 "label": u_lbl,
@@ -1164,7 +1165,7 @@ def main() -> int:
 
                 ext = actual.suffix.lower() or ".mp3"
                 mime = "audio/wav" if ext == ".wav" else "audio/mpeg"
-                aud_fname = f"audio{ext}" if len(units) == 1 else f"{u_lbl}{ext}"
+                aud_fname = f"{u_lbl}{ext}" if use_label_name else f"audio{ext}"
                 aud_size = actual.stat().st_size
                 total_audio_bytes += aud_size
                 u_out["audio_bytes"] = aud_size

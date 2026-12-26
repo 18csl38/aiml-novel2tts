@@ -1007,7 +1007,7 @@ def main() -> int:
         if use_b2:
             b2.put_bytes(f"jobs/{job_id}/result.json", raw_j, content_type="application/json")
         if use_gdrive and job_gd_folder:
-            gd.upload_bytes(raw_j, "result.json", "application/json", parent_id=job_gd_folder)
+            gd.upload_bytes(raw_j, f"result_{job_id}.json", "application/json", parent_id=job_gd_folder)
 
     try:
         if use_gdrive:

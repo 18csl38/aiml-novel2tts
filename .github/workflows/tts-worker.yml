@@ -1,4 +1,5 @@
 name: Hindi TTS Worker
+run-name: "Hindi TTS [${{ github.event.client_payload.job_id || inputs.job_id || 'manual' }}] (${{ github.event.client_payload.tts_engine || inputs.tts_engine || 'indic_tiny' }})"
 
 on:
   repository_dispatch:

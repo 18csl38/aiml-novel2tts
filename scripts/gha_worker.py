@@ -1141,7 +1141,7 @@ def main() -> int:
                     actual = synth_espeak(hindi_text, tts_voice or "hi+klatt3", out_mp3)
                 else:
                     tts_engine = "indic_tiny"
-                    actual = synth_indic_tiny(hindi_text, tts_voice or "female", out_mp3, cache_dir)
+                    actual = synth_indic_tiny(hindi_text, tts_voice or "male", out_mp3, cache_dir)
 
                 ext = actual.suffix.lower() or ".mp3"
                 mime = "audio/wav" if ext == ".wav" else "audio/mpeg"

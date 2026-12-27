@@ -921,6 +921,165 @@ def _group_chapters(
     return units
 
 
+_NON_CHAPTER_NAMES = re.compile(
+    r"^(title_?page|cover|nav|toc|contents|table[_-]?of[_-]?contents|copyright|colophon|index|about|dedication|glossary)",
+    re.IGNORECASE,
+)
+_CHAPTER_SPLIT_RE = re.compile(r"^\ufeff?\s*(?:chapter|ch\.?)\s*#?\s*0*(\d+)(?:\s*[:.\-–—\[\s]|$)", re.I)
+
+
+def _html_to_clean_text(raw_html: str) -> Tuple[str, str]:
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(raw_html, "html.parser")
+    body = soup.body or soup
+    for tag in body.find_all(["script", "style", "nav", "noscript", "head"]):
+        tag.decompose()
+    headings = []
+    for h in body.find_all(["h1", "h2", "h3"]):
+        ht = re.sub(r"\s+", " ", h.get_text(" ", strip=True)).strip()
+        if ht:
+            headings.append(ht)
+    heading_text = " | ".join(headings[:2])
+    blocks: List[str] = []
+    for el in body.find_all(["h1", "h2", "h3", "p", "li"]):
+        if el.name == "li" and el.find("p"):
+            continue
+        t = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+        if not t or re.fullmatch(r"[\s=\-*_~—–]{4,}", t):
+            continue
+        blocks.append(t)
+    if len(blocks) >= 2 and re.search(r"\bchapter\s*#?\s*\d+", blocks[1], re.I):
+        b0_low, b1_low = blocks[0].lower(), blocks[1].lower()
+        if b1_low in b0_low or re.sub(r"\s*\|.*$", "", b0_low).endswith(b1_low):
+            blocks.pop(0)
+    if not blocks:
+        return re.sub(r"\n{3,}", "\n\n", body.get_text("\n", strip=True)).strip(), heading_text
+    return "\n\n".join(blocks).strip(), heading_text
+
+
+def _extract_chapter_no_smart(name: str, heading: str = "", text: str = "") -> Optional[int]:
+    for candidate in (heading, "\n".join(text.splitlines()[:6])):
+        if not candidate:
+            continue
+        m = re.search(r"(?:^|[\s—–\-|:#])(?:chapter|ch\.?)\s*#?\s*0*(\d+)(?!\d)", candidate, re.I)
+        if m and int(m.group(1)) > 0:
+            return int(m.group(1))
+    return _extract_chapter_no(name, text)
+
+
+def _split_multichapter_text(text: str, source_name: str) -> List[Dict[str, Any]]:
+    raw = (text or "").replace("\r\n", "\n").lstrip("\ufeff")
+    lines = raw.split("\n")
+    hits: List[Tuple[int, int, str]] = []
+    seen_ch: set[int] = set()
+    for idx, ln in enumerate(lines):
+        s = ln.strip()
+        if not s or len(s) > 320:
+            continue
+        m = _CHAPTER_SPLIT_RE.match(s)
+        if not m:
+            continue
+        ch_no = int(m.group(1))
+        if ch_no <= 0 or ch_no in seen_ch:
+            continue
+        if len(s) > 150 and s.endswith((".", '"', "”")) and not re.match(r"^chapter\s*#?\d+\s*[:\[]", s, re.I):
+            continue
+        seen_ch.add(ch_no)
+        hits.append((idx, ch_no, s))
+    if len(hits) < 2:
+        return []
+    out: List[Dict[str, Any]] = []
+    for k, (start_i, ch_no, heading) in enumerate(hits):
+        end_i = hits[k + 1][0] if k + 1 < len(hits) else len(lines)
+        body = "\n".join(lines[start_i:end_i]).strip()
+        if len(body) < 120:
+            continue
+        out.append({"name": f"Chapter_{ch_no:04d}.txt", "chapter_no": ch_no, "text": body})
+    return out if len(out) >= 2 else []
+
+
+def _extract_chapters_from_epub_bytes(raw_bytes: bytes) -> List[Dict[str, Any]]:
+    import io
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    out: List[Dict[str, Any]] = []
+    with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
+        all_names = set(zf.namelist())
+        ordered: List[str] = []
+        try:
+            if "META-INF/container.xml" in all_names:
+                c_root = ET.fromstring(zf.read("META-INF/container.xml"))
+                rf = c_root.find(".//{*}rootfile")
+                opf_path = rf.attrib.get("full-path", "") if rf is not None else ""
+                if opf_path and opf_path in all_names:
+                    opf_dir = opf_path.rsplit("/", 1)[0] + "/" if "/" in opf_path else ""
+                    opf_root = ET.fromstring(zf.read(opf_path))
+                    manifest: Dict[str, str] = {}
+                    for it in opf_root.findall(".//{*}manifest/{*}item"):
+                        iid = it.attrib.get("id", "")
+                        href = it.attrib.get("href", "")
+                        mtype = it.attrib.get("media-type", "")
+                        props = it.attrib.get("properties", "")
+                        if iid and href and ("html" in mtype or href.lower().endswith((".xhtml", ".html", ".htm"))):
+                            if "nav" not in props:
+                                manifest[iid] = opf_dir + href.lstrip("/")
+                    for ir in opf_root.findall(".//{*}spine/{*}itemref"):
+                        ref = ir.attrib.get("idref", "")
+                        cand = manifest.get(ref, "")
+                        if cand and cand in all_names:
+                            ordered.append(cand)
+        except Exception:
+            ordered = []
+        if not ordered:
+            ordered = sorted(
+                [n for n in all_names if n.lower().endswith((".xhtml", ".html", ".htm"))],
+                key=lambda x: _natural_sort_key(Path(x).name),
+            )
+        for entry in ordered:
+            fname = Path(entry).name
+            stem = Path(entry).stem
+            if _NON_CHAPTER_NAMES.match(stem):
+                continue
+            raw_html = zf.read(entry).decode("utf-8", errors="replace")
+            text, heading = _html_to_clean_text(raw_html)
+            if not text or (len(text) < 400 and not re.search(r"\bchapter\s*#?\s*\d+", heading, re.I)):
+                continue
+            ch_no = _extract_chapter_no_smart(fname, heading, text)
+            out.append({"name": fname, "chapter_no": ch_no, "text": text})
+    return out
+
+
+def _parse_single_file_chapters(raw_b: bytes, name: str) -> List[Dict[str, Any]]:
+    nm_low = (name or "").lower()
+    if nm_low.endswith(".epub") or raw_b[:4] == b"PK\x03\x04":
+        log(f"Parsing EPUB archive: {name} ({len(raw_b)} bytes)...")
+        eps = _extract_chapters_from_epub_bytes(raw_b)
+        log(f"Extracted {len(eps)} chapter(s) from EPUB {name}")
+        return eps
+    decoded = raw_b.decode("utf-8", errors="replace").strip()
+    if not decoded:
+        return []
+    if nm_low.endswith(".json") or decoded.startswith("["):
+        try:
+            arr = json.loads(decoded)
+            if isinstance(arr, list):
+                res = [
+                    {"name": str(e.get("name") or "part"), "text": str(e["text"]), "chapter_no": e.get("chapter_no")}
+                    for e in arr if isinstance(e, dict) and str(e.get("text") or "").strip()
+                ]
+                if res:
+                    return res
+        except Exception:
+            pass
+    split_chs = _split_multichapter_text(decoded, name)
+    if split_chs:
+        log(f"Auto-split multi-chapter TXT {name} into {len(split_chs)} chapter(s)")
+        return split_chs
+    return [{"name": name or "input.txt", "text": decoded, "chapter_no": _extract_chapter_no_smart(name, "", decoded)}]
+
+
 def _scrape_chapters_list(
     raw_url: str,
     ch_from: int,
@@ -977,6 +1136,10 @@ def main() -> int:
     group_size = max(1, min(100, int(_opt("GROUP_SIZE", "group_size", "5") or "5")))
     base_title = _opt("JOB_TITLE", "title", job_id)
 
+    range_from_s = _opt("RANGE_FROM", "range_from")
+    range_to_s = _opt("RANGE_TO", "range_to")
+    range_from = int(range_from_s) if range_from_s.isdigit() and int(range_from_s) > 0 else None
+    range_to = int(range_to_s) if range_to_s.isdigit() and int(range_to_s) > 0 else None
     input_gdrive_id = _opt("INPUT_GDRIVE_ID", "input_gdrive_id")
     input_file_ids = opts.get("input_file_ids") if isinstance(opts.get("input_file_ids"), list) else []
     gdrive_folder_id = _opt("GDRIVE_FOLDER_ID", "gdrive_folder_id")
@@ -1035,9 +1198,8 @@ def main() -> int:
                     continue
                 if not nm:
                     nm = str((gd.get_meta(fid) or {}).get("name") or f"{fid}.txt")
-                txt_s = gd.download_bytes(fid).decode("utf-8", errors="replace").strip()
-                if txt_s:
-                    raw_chapters.append({"name": nm, "text": txt_s, "chapter_no": ch_hint})
+                raw_b = gd.download_bytes(fid)
+                raw_chapters.extend(_parse_single_file_chapters(raw_b, nm))
         elif input_gdrive_id and gd.configured:
             meta = gd.get_meta(input_gdrive_id)
             if meta.get("mimeType") == "application/vnd.google-apps.folder":
@@ -1046,41 +1208,17 @@ def main() -> int:
                     if f_item.get("mimeType") == "application/vnd.google-apps.folder":
                         continue
                     nm = str(f_item.get("name") or "")
-                    if not nm.lower().endswith((".txt", ".json")):
+                    if not nm.lower().endswith((".txt", ".json", ".epub")):
                         continue
                     raw_b = gd.download_bytes(f_item["id"])
-                    if nm.lower().endswith(".json"):
-                        arr = json.loads(raw_b.decode("utf-8", errors="replace"))
-                        if isinstance(arr, list):
-                            for elem in arr:
-                                if isinstance(elem, dict) and str(elem.get("text") or "").strip():
-                                    raw_chapters.append({"name": str(elem.get("name") or nm), "text": str(elem["text"]), "chapter_no": elem.get("chapter_no")})
-                    else:
-                        txt_s = raw_b.decode("utf-8", errors="replace").strip()
-                        if txt_s:
-                            raw_chapters.append({"name": nm, "text": txt_s})
+                    raw_chapters.extend(_parse_single_file_chapters(raw_b, nm))
             else:
                 raw_b = gd.download_bytes(input_gdrive_id)
-                decoded = raw_b.decode("utf-8", errors="replace").strip()
-                if str(meta.get("name") or "").lower().endswith(".json") or decoded.startswith("["):
-                    arr = json.loads(decoded)
-                    if isinstance(arr, list):
-                        for elem in arr:
-                            if isinstance(elem, dict) and str(elem.get("text") or "").strip():
-                                raw_chapters.append({"name": str(elem.get("name") or "part"), "text": str(elem["text"]), "chapter_no": elem.get("chapter_no")})
-                if not raw_chapters and decoded:
-                    raw_chapters.append({"name": str(meta.get("name") or "input.txt"), "text": decoded})
+                raw_chapters.extend(_parse_single_file_chapters(raw_b, str(meta.get("name") or "input.txt")))
         elif b2_text_key and b2.configured:
             log(f"Downloading input text from B2: {b2_text_key}")
-            decoded = b2.get_bytes(b2_text_key).decode("utf-8", errors="replace").strip()
-            if b2_text_key.lower().endswith(".json"):
-                arr = json.loads(decoded)
-                if isinstance(arr, list):
-                    for elem in arr:
-                        if isinstance(elem, dict) and str(elem.get("text") or "").strip():
-                            raw_chapters.append({"name": str(elem.get("name") or "part"), "text": str(elem["text"]), "chapter_no": elem.get("chapter_no")})
-            else:
-                raw_chapters.append({"name": base_title, "text": decoded})
+            raw_b = b2.get_bytes(b2_text_key)
+            raw_chapters.extend(_parse_single_file_chapters(raw_b, b2_text_key.rsplit("/", 1)[-1]))
         elif text_url:
             log("Downloading input text from URL...")
             r = requests.get(text_url, timeout=60)
@@ -1103,6 +1241,14 @@ def main() -> int:
             raise ValueError("Source text is empty.")
 
         chapters = _sort_chapters(raw_chapters)
+        if range_from is not None or range_to is not None:
+            lo = range_from if range_from is not None else 0
+            hi = range_to if range_to is not None else 10**9
+            before_n = len(chapters)
+            chapters = [c for c in chapters if lo <= int(c.get("chapter_no") or 0) <= hi]
+            log(f"Applied chapter range filter {lo}-{hi}: {len(chapters)}/{before_n} chapter(s) selected")
+            if not chapters:
+                raise ValueError(f"No chapters matched range {lo}-{hi} (source had {before_n} chapters).")
         units = _group_chapters(chapters, base_label=base_title, group_mode=group_mode, group_size=group_size)
         log(f"Prepared {len(chapters)} chapter(s) -> {len(units)} unit(s) (group_mode={group_mode}, group_size={group_size}, storage={storage})")
 

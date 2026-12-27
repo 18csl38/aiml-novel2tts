@@ -922,7 +922,7 @@ def _group_chapters(
 
 
 _NON_CHAPTER_NAMES = re.compile(
-    r"^(title_?page|cover|nav|toc|contents|table[_-]?of[_-]?contents|copyright|colophon|index|about|dedication|glossary)",
+    r"^(title_?page|cover|nav|toc|contents|table[_-]?of[_-]?contents|copyright|colophon|index|about|dedication|glossary|info|book[_-]?info|synopsis|metadata|front[_-]?matter|back[_-]?matter|acknowledg)",
     re.IGNORECASE,
 )
 _CHAPTER_SPLIT_RE = re.compile(r"^\ufeff?\s*(?:chapter|ch\.?)\s*#?\s*0*(\d+)(?:\s*[:.\-–—\[\s]|$)", re.I)
